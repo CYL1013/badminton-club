@@ -508,7 +508,7 @@ async function publishSnap(force){
   if(ui.tab==='session'||(ui.tab==='more'&&ui.mo==='signup'))render();
 }
 const MEMBER_HOLD=3*86400000;
-const NEED_BACKEND=20261116;   // 這個帳本需要的 Apps Script 版本
+const NEED_BACKEND=20261117;   // 這個帳本需要的 Apps Script 版本
 async function loadLineInfo(force){
   if(!CFG||!CFG.url||mode!=='cloud')return;
   if(!force&&ui.lineAt&&Date.now()-ui.lineAt<120000)return;
@@ -747,6 +747,47 @@ function syncAllWeb(){
   s.dates.filter(d=>d>=t&&(((ui.su||{})[d]||[]).length||((s.sessions[d]||{}).web||[]).length)).forEach(d=>{if(syncWeb(s,d))changed=true});
   return changed;
 }
+/* 對帳：比對報名頁／LINE 看到的名單 和 帳本的名單 */
+async function checkSync(d){
+  if(!CFG||!CFG.url||mode!=='cloud'){toast('離線模式不能對帳');return}
+  ui.chk={d,loading:true};render();
+  try{const j=await jsonpCall(CFG.url,{action:'suview',token:CFG.pw,date:d});
+    ui.chk=j&&j.ok?{d,at:Date.now(),...j}:{d,err:(j&&j.error)||'連不上'};
+  }catch(e){ui.chk={d,err:'連不上伺服器'}}
+  render();
+}
+function syncDiff(s,d,x){
+  const C=ui.chk;if(!C||C.d!==d||C.loading||C.err||C.missing)return null;
+  const k=n=>norm(n||'');
+  const mine={main:attList(x).map(pname),wait:backList(x).map(pname)};
+  const web={main:C.main.map(e=>e.n),wait:C.wait.map(e=>e.n)};
+  const all=new Set([...mine.main,...mine.wait].map(k));const wall=new Set([...web.main,...web.wait].map(k));
+  const onlyWeb=[...C.main,...C.wait].filter(e=>!all.has(k(e.n)));
+  const onlyMine=[...mine.main,...mine.wait].filter(n=>!wall.has(k(n)));
+  const st=[];[...mine.main.map(n=>[n,'正取']),...mine.wait.map(n=>[n,'備取'])].forEach(([n,a])=>{if(!wall.has(k(n)))return;const w=web.main.some(m=>k(m)===k(n))?'正取':'備取';if(w!==a)st.push({n,mine:a,web:w})});
+  const order=!onlyWeb.length&&!onlyMine.length&&!st.length&&(mine.main.map(k).join()!==web.main.map(k).join()||mine.wait.map(k).join()!==web.wait.map(k).join());
+  return {onlyWeb,onlyMine,st,order,ok:!onlyWeb.length&&!onlyMine.length&&!st.length&&!order};
+}
+function syncCard(s,d,x){
+  const C=ui.chk&&ui.chk.d===d?ui.chk:null;
+  const btn=`<button type="button" class="btn sm right" data-act="chkSync">${C?'重新對帳':'和報名頁對帳'}</button>`;
+  if(!C)return `<div class="row-btns" style="margin-top:14px"><span class="small muted">報名頁／LINE 看到的跟這裡一樣嗎？</span>${btn}</div>`;
+  if(C.loading)return `<p class="small muted" style="margin-top:14px">對帳中…</p>`;
+  if(C.err)return `<div class="row-btns" style="margin-top:14px"><span class="warnnote" style="flex:1">對帳失敗：${esc(C.err==='unknown_action'?'Apps Script 不是最新版':C.err)}</span>${btn}</div>`;
+  const t=C.updated?new Date(C.updated):null;const ts=t?`${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}`:'—';
+  if(C.missing)return `<div style="margin-top:14px"><p class="warnnote">報名頁目前沒有 ${md(d)} 這場（報名頁顯示的是 ${C.current?md(C.current):'沒有活動'}）。報名頁只顯示今天起最近的一場。</p><div class="row-btns">${btn}</div></div>`;
+  const D=syncDiff(s,d,x);
+  if(D.ok)return `<div class="row-btns" style="margin-top:14px"><span class="pay ok">✓ 報名頁和帳本一致</span><span class="muted small">報名頁資料 ${ts}</span>${btn}</div>`;
+  const li=[];
+  D.onlyWeb.forEach(e=>li.push(`<li><span class="nm">${esc(e.n)}</span><span class="small">只在報名頁（帳本沒有）</span></li>`));
+  D.onlyMine.forEach(n=>li.push(`<li><span class="nm">${esc(n)}</span><span class="small">只在帳本（報名頁沒有）</span></li>`));
+  D.st.forEach(e=>li.push(`<li><span class="nm">${esc(e.n)}</span><span class="small">帳本是${e.mine}，報名頁是${e.web}</span></li>`));
+  if(D.order)li.push(`<li><span class="small">人一樣，但順序不同</span></li>`);
+  return `<div style="margin-top:14px;border:1px solid var(--line);border-radius:12px;padding:10px 12px"><div class="row-btns" style="margin:0"><b class="small">⚠️ 報名頁和帳本對不上</b><span class="muted small right">報名頁資料 ${ts}</span></div>
+    <ul class="list">${li.join('')}</ul>
+    <div class="row-btns"><button type="button" class="btn sm pri" data-act="fixSync">以帳本為準修正</button>${btn}</div>
+    <p class="muted small" style="margin:4px 0 0">會把「只在報名頁」的人的報名清掉，再把帳本的名單重新發布到報名頁和 LINE。${D.onlyWeb.length?'如果他們其實要來，請先在帳本把他們加進名單再修正。':''}</p></div>`;
+}
 function rosterCard(s,d,x){
   const cap=rt('cap',s);
   const att=attList(x),back=backList(x);const n=att.length;
@@ -780,6 +821,7 @@ function rosterCard(s,d,x){
     <div class="row-btns"><input type="text" id="guestName" list="plist" placeholder="輸入名字" style="flex:1"><datalist id="plist">${state.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><button class="btn" data-act="addGuest">加入</button></div>
     <div class="row-btns"><select id="guestSel" data-ch="guestSel" style="flex:1" aria-label="從歷屆臨打選擇"><option value="">從歷屆臨打名單選擇…</option>${state.people.filter(p=>!isMember(s,p.id)&&!x.att[p.id]&&!back.includes(p.id)).sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant')).map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
     ${absent.length?`<div><h3>季費會員沒報名（點一下加入）</h3><div class="chips" style="margin-top:6px">${absent.map(id=>`<button class="chip" data-act="add" data-id="${id}">${esc(pname(id))}</button>`).join('')}</div></div>`:''}
+    ${mode==='cloud'?syncCard(s,d,x):''}
     <div class="row-btns"><button type="button" class="btn sm" data-act="suRefresh">重新整理網路報名</button></div>
     <details style="margin-top:6px"><summary class="muted small">貼上 LINE 名單（舊方法）</summary><div style="margin-top:8px">${line}</div></details>
   </section>`;
@@ -1203,6 +1245,13 @@ function act0(a,el){
     case 'regIgnore':{const k=el.dataset.code;delete (ui.regs||{})[k];jsonpCall(CFG.url,{action:'regdel',token:CFG.pw,code:k}).catch(()=>{});render();toast('已忽略');break}
     case 'suPrio':{state.signup={...(state.signup||{}),priority:!prioOn()};syncAllWeb();save(prioOn()?'已開啟季費成員優先':'已關閉季費成員優先');break}
     case 'suToggle':{const wasOpen=!(state.signup&&state.signup.open===false);state.signup={...(state.signup||{}),open:!wasOpen};save(state.signup.open?'已重新開放報名':'已關閉報名');break}
+    case 'chkSync':checkSync(ui.date);break;
+    case 'fixSync':{const d=ui.date,C=ui.chk;const x=sess(s,d);const D=syncDiff(s,d,x);if(!D)break;
+      const codes=[...new Set(D.onlyWeb.flatMap(e=>e.c))];
+      ui.chk={d,loading:true};render();toast('修正中…');
+      (async()=>{try{if(codes.length){await jsonpCall(CFG.url,{action:'sudel',token:CFG.pw,date:d,codes:codes.join(',')});if(ui.su&&ui.su[d])ui.su[d]=ui.su[d].filter(r=>!codes.includes(r.c))}
+        lastPub='';await publishSnap(true);await new Promise(r=>setTimeout(r,3500));await checkSync(d);
+        toast(ui.chk&&syncDiff(s,d,x)&&syncDiff(s,d,x).ok?'已修正，兩邊一致了':'修正完了，但還有差異，請看對帳結果')}catch(e){ui.chk={d,err:'連不上伺服器'};render()}})();break}
     case 'suRefresh':loadSignups();publishSnap(true);toast('重新整理中…');break;
     case 'suLink':{const t=signupLink();(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('已複製報名頁連結，貼到 LINE 就可以了'),()=>{prompt('複製這個連結',t)});break}
     case 'goPerson':ui.tab='people';ui.open=id;render();window.scrollTo(0,0);break;
@@ -1333,7 +1382,7 @@ function change0(el){
 }
 /* ---------- undo: snapshot before every edit that actually changes data ---------- */
 const undoStack=[];
-const NOUNDO=new Set(['pfilter','goPeople','lineUnbind','lineRefresh','lineBindGo','lineForget','lineMsg','tab','date','parse','cancelParse','open','smode','qdOpen','qdClose','planSkip','planUnskip','planMode','copy','copyBall','copyMsg','logout','newSeason','goPerson','undo','suRefresh','suLink','mmode','srcMode']);
+const NOUNDO=new Set(['chkSync','fixSync','pfilter','goPeople','lineUnbind','lineRefresh','lineBindGo','lineForget','lineMsg','tab','date','parse','cancelParse','open','smode','qdOpen','qdClose','planSkip','planUnskip','planMode','copy','copyBall','copyMsg','logout','newSeason','goPerson','undo','suRefresh','suLink','mmode','srcMode']);
 function renderUndo(){const b=$('#undo');if(b)b.hidden=!(loaded&&undoStack.length)}
 function withUndo(fn){
   if(!state||!state.seasons)return fn();
