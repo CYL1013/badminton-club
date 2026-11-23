@@ -466,7 +466,7 @@ function renewFee(s){const n=s.dates.length||12;return {n,F:Math.round(n*rt('cou
 /* 主辦人排好的名單（正取＋備取）一起發布，報名頁就照這個順序顯示 */
 function rosterSnap(s,d){
   const x=getSess(s,d);if(!x.att)return null;
-  const att=attList(x),back=backList(x);if(!att.length&&!back.length)return null;
+  const att=attList(x),back=backList(x);if(!att.length&&!back.length)return x.manual?[]:null;
   const su=(ui.su||{})[d]||[];const web=new Set(x.web||[]);
   const code=id=>{const r=su.find(r=>!r.off&&byCode(r.c)&&byCode(r.c).id===id);return r?r.c:(codeKey(person(id))||'')};
   const st=new Set(x.stay||[]);const e=(id,b)=>{const o={c:code(id),n:pname(id)};if(web.has(id))o.w=1;if(b)o.b=1;if(b&&st.has(id))o.k=(x.bkIds||[]).includes(id)?2:1;if((x.bkIds||[]).includes(id))o.s=1;return o};
@@ -488,7 +488,7 @@ function buildSnapshot(){
   const su=state.signup||{};
   const evSnap=d=>({date:d,label:`${md(d)}（週${wd(d)}）`,cap:rt('cap',s),open,time:su.time||'',place:su.place||'',
     priorityUntil:prioOn()?priorityInfo(d).until:0,priorityLabel:priorityInfo(d).label,openAt:openInfo(d).at,openLabel:openInfo(d).label,
-    closeAt:closeInfo(d).at,closeLabel:closeInfo(d).label,roster:rosterSnap(s,d)});
+    closeAt:closeInfo(d).at,closeLabel:closeInfo(d).label,roster:rosterSnap(s,d),manual:!!getSess(s,d).manual});
   return {updated:Date.now(),season:s.name,memberCount:s.members.length,
     rates:{court:rt('court',s),fee:fee(),ballPrice:Math.round(ballPrice()*100)/100,cap:rt('cap',s)},
     sessions:{total:s.dates.length,played:s.dates.filter(d=>d<=t&&Object.keys(getSess(s,d).att||{}).length).length},
@@ -508,7 +508,7 @@ async function publishSnap(force){
   if(ui.tab==='session'||(ui.tab==='more'&&ui.mo==='signup'))render();
 }
 const MEMBER_HOLD=3*86400000;
-const NEED_BACKEND=20261115;   // 這個帳本需要的 Apps Script 版本
+const NEED_BACKEND=20261116;   // 這個帳本需要的 Apps Script 版本
 async function loadLineInfo(force){
   if(!CFG||!CFG.url||mode!=='cloud')return;
   if(!force&&ui.lineAt&&Date.now()-ui.lineAt<120000)return;
@@ -700,6 +700,11 @@ function delSel(s,d){
   const n=sel.size;
   x.hold=x.hold||{};sel.forEach(id=>{delete x.hold[id]});
   x.removed=(x.removed||[]).concat([...sel].filter(id=>(x.web||[]).includes(id)));x.manual=true;
+  // 網路／LINE 報名的人：也把伺服器上的報名清掉，報名頁和 LINE 才會跟著變成「未報名」
+  const su=(ui.su||{})[d]||[];const codes=new Set();
+  sel.forEach(id=>{const k=codeKey(person(id));if(k)codes.add(k);su.forEach(r=>{const p=byCode(r.c);if(p&&p.id===id)codes.add(r.c)})});
+  if(codes.size){if(ui.su&&ui.su[d])ui.su[d]=su.filter(r=>!codes.has(r.c));
+    if(CFG&&CFG.url&&mode==='cloud')jsonpCall(CFG.url,{action:'sudel',token:CFG.pw,date:d,codes:[...codes].join(',')}).then(j=>{if(!(j&&j.ok))toast('報名頁那邊沒刪成功，請稍後按「重新整理網路報名」再刪一次')},()=>toast('連不上伺服器，報名頁那邊還沒刪掉，請稍後再刪一次'))}
   setList(s,d,att,back);
   ui.sel=new Set();return n;
 }
