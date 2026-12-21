@@ -461,6 +461,7 @@ let lastPub='',pubT=null;
 function schedulePublish(){clearTimeout(pubT);pubT=setTimeout(()=>publishSnap(false),2500)}
 function codeKey(p){return norm(p.code||'')}
 function dupCodes(){const seen={},dup=new Set();state.people.forEach(p=>{const k=codeKey(p);if(!k)return;if(seen[k])dup.add(k);seen[k]=1});return dup}
+function preOpen(){return !!(state.signup&&state.signup.preOpen)}
 function renewOpen(){return !!(state.signup&&state.signup.renewOpen)}
 function renewFee(s){const n=s.dates.length||12;return {n,F:Math.round(n*rt('court',s)/rt('cap',s))}}
 /* 主辦人排好的名單（正取＋備取）一起發布，報名頁就照這個順序顯示 */
@@ -496,6 +497,7 @@ function buildSnapshot(){
     // 接下來幾次的活動：就算主辦人幾天沒打開帳本，報名頁和 LINE 也會自動換到下一次
     upcoming:s.dates.filter(d=>d>=t).slice(0,3).map(evSnap),
     renew:renewOpen()?{open:true,fee:renewFee(s).F,n:renewFee(s).n}:null,
+    pre:preOpen()?{open:true,cap:rt('cap',s),fee:renewFee(s).F,n:renewFee(s).n,renewYes:s.members.filter(id=>(s.settle[id]||{}).renew===true).length,undecided:s.members.filter(id=>(s.settle[id]||{}).renew==null&&!((s.settle[id]||{}).done)).length}:null,
     people};
 }
 async function publishSnap(force){
@@ -508,7 +510,7 @@ async function publishSnap(force){
   if(ui.tab==='session'||(ui.tab==='more'&&ui.mo==='signup'))render();
 }
 const MEMBER_HOLD=3*86400000;
-const NEED_BACKEND=20261117;   // 這個帳本需要的 Apps Script 版本
+const NEED_BACKEND=20261221;   // 這個帳本需要的 Apps Script 版本
 async function loadLineInfo(force){
   if(!CFG||!CFG.url||mode!=='cloud')return;
   if(!force&&ui.lineAt&&Date.now()-ui.lineAt<120000)return;
@@ -534,16 +536,17 @@ async function loadSignups(){
       if(changed){save('有成員自己改了報名代碼，已同步')}
       if(done.length)jsonpCall(CFG.url,{action:'rendel',token:CFG.pw,codes:done.join(',')}).catch(()=>{});
       // 成員自己改名字、回覆續約：套用到帳本；報名會員：列出來等主辦人確認
-      {const rq=j.reqs||{};const del={all:[],name:[],renew:[],member:[]};const sN=S();const rch=[];ui.mreqs=[];
+      {const rq=j.reqs||{};const del={all:[],name:[],renew:[],member:[]};const sN=S();const rch=[];ui.mreqs=[];const prev=new Set((ui.pres||[]).map(x=>x.k));ui.pres=[];
         Object.keys(rq).forEach(k=>{const p=state&&state.people.find(q=>codeKey(q)===k);const r=rq[k];
           if(!p){del.all.push(k);return}
           if(r.name!=null){if(r.name&&r.name!==p.name){p.aliases=[...new Set([...(p.aliases||[]),p.name])];p.name=r.name;rch.push(`${r.name} 改了名字`)}del.name.push(k)}
           if(r.renew!=null&&sN){const v=r.renew==='1'?true:r.renew==='0'?false:undefined;
             if((sN.settle[p.id]||{}).renew!==v){sN.settle[p.id]={...(sN.settle[p.id]||{}),renew:v};rch.push(`${p.name} 回覆${v===true?'要續約':v===false?'不續約':'還沒決定'}`)}
             del.renew.push(k)}
+          if(r.pre){ui.pres.push({k,id:p.id,t:r.pre});if(ui.pres.length&&!prev.has(k)&&ui.presLoaded)rch.push(`${p.name} 預先報名下季會員`)}
           if(r.member){if(!sN||sN.members.includes(p.id)||Date.now()-(r.t||0)>=MEMBER_HOLD)del.member.push(k);else ui.mreqs.push({k,id:p.id,t:r.t})}
         });
-        ui.mreqs.sort((a,b)=>a.t-b.t);
+        ui.mreqs.sort((a,b)=>a.t-b.t);ui.pres.sort((a,b)=>a.t-b.t);ui.presLoaded=true;
         if(rch.length)save(rch.join('；'));
         Object.entries(del).forEach(([f,list])=>{if(list.length)jsonpCall(CFG.url,{action:'reqdel',token:CFG.pw,codes:list.join(','),...(f==='all'?{}:{field:f})}).catch(()=>{})})}
       ui.su=j.signups||{};ui.regs=j.regs||{};ui.suAt=Date.now();ui.beVer=j.ver||0;
@@ -1080,6 +1083,21 @@ function vSettle(s){
   const tog=`<div class="row-btns">${seg([['full','完整結算'],['ball','只結算球錢'],['renew','續約・開新季']],ui.sm||'full','smode')}</div>`;
   return tog+(ui.sm==='ball'?vBallSettle(s):ui.sm==='renew'?vRenew(s):vFullSettle(s));
 }
+function preCard(s){
+  const cap=rt('cap',s);const yes=s.members.filter(id=>(s.settle[id]||{}).renew===true).length;
+  const und=s.members.filter(id=>(s.settle[id]||{}).renew==null&&!((s.settle[id]||{}).done)).length;
+  const seats=Math.max(0,cap-yes);const L=(ui.pres||[]).filter(r=>person(r.id));
+  const rows=L.map((r,i)=>{const d=new Date(r.t);const inq=i<seats-und;const maybe=!inq&&i<seats;
+    return `<li><span class="idx">${i+1}</span><span class="nm">${esc(pname(r.id))}</span>${isMember(s,r.id)?'<span class="tag m">本季會員</span>':'<span class="tag">臨打</span>'}
+      <span class="small ${inq?'pos':maybe?'':'muted'}">${inq?'有名額':maybe?'看續約情況':'候補'}</span><span class="muted small">${d.getMonth()+1}/${d.getDate()}</span>
+      <button type="button" class="btn sm ghost right" data-act="preDel" data-code="${esc(r.k)}" data-id="${r.id}">移除</button></li>`}).join('');
+  return `<section class="card"><div class="row-btns"><h2>下季預先會員${L.length?`（${L.length}）`:''}</h2><button type="button" class="btn sm ${preOpen()?'':'pri'} right" data-act="preOpen">${preOpen()?'關閉報名':'開放報名'}</button></div>
+    <p class="muted small" style="margin:0">${preOpen()?'<b>開放中</b>：臨打（和不續約的會員）可以在報名頁「季費會員」分頁或 LINE 傳「預先報名」，先登記下一季的季費會員，依登記先後排順位。':'開放後，想當下一季季費會員的人可以先登記，你開新一季時直接照順位加入。'}</p>
+    <div class="totals" style="margin-top:10px"><div><h3>下季名額</h3><span class="bal">${cap} 人</span></div><div><h3>已續約</h3><span class="bal">${yes} 人</span></div><div><h3>預計空出</h3><span class="bal">${und?`${Math.max(0,cap-yes-und)}～${seats}`:seats} 位</span></div></div>
+    ${und?`<p class="muted small">還有 ${und} 位會員沒決定續不續約，名額要等他們回覆才確定。</p>`:''}
+    ${rows?`<ul class="list roster">${rows}</ul><p class="muted small">開新一季時，續約的人加上排在前面、有名額的預先會員，會自動勾成季費會員，你還可以再調整。</p>`:(preOpen()?'<p class="muted small">還沒有人預先報名。</p>':'')}
+  </section>`;
+}
 function vRenew(s){
   const {ids,out}=calc(s);
   const n=ui.ns?planCalc(ui.ns).dates.length:renewFee(s).n;const F=Math.round(n*state.settings.court/state.settings.cap);
@@ -1094,7 +1112,7 @@ function vRenew(s){
     return `<div class="srow ${o.done?'done':''}"><div><span class="nm">${esc(pname(id))}</span> <span class="muted small">剩 ${o.remain} 次</span></div><div class="bal ${b>0?'pos':b<0?'neg':''}">${signed(b)}</div>
       <div class="acts">${o.done?'':`<span class="seg"><button type="button" class="${r===true?'on':''}" data-act="renew" data-id="${id}" data-v="1">續約</button><button type="button" class="${r===false?'on':''}" data-act="renew" data-id="${id}" data-v="0">不續</button></span>`}<span class="hint">${res}</span></div></div>`}).join('');
   const guests=ids.filter(id=>!out[id].member&&!out[id].done&&Math.round(out[id].balance)!==0).map(id=>{const b=Math.round(out[id].balance);return `<div class="srow"><div><span class="nm">${esc(pname(id))}</span> <span class="tag">臨打</span></div><div class="bal ${b>0?'pos':'neg'}">${signed(b)}</div><div class="figs">${b<0?`還欠 ${money(-b)}`:`多付 ${money(b)}，可退或下次抵`}</div></div>`}).join('');
-  return `<section class="card"><div class="row-btns"><h2>讓成員自己回覆續約</h2><button type="button" class="btn sm ${renewOpen()?'':'pri'} right" data-act="renewOpen">${renewOpen()?'關閉':'開放'}</button></div>
+  return preCard(s)+`<section class="card"><div class="row-btns"><h2>讓成員自己回覆續約</h2><button type="button" class="btn sm ${renewOpen()?'':'pri'} right" data-act="renewOpen">${renewOpen()?'關閉':'開放'}</button></div>
     <p class="muted small" style="margin:0">${renewOpen()?'<b>開放中</b>：季費會員可以在報名頁「季費會員」分頁按續約或不續約，回覆會自動填進下面的表。':'開放後，季費會員可以在報名頁自己選續約或不續約，不用一個一個問。'}</p></section>
   <section class="card"><h2>續約總表</h2>
     <p class="muted small">結餘 = 已繳 − 場地 − 球錢（＋上季結轉）。續約的人，結餘會直接折抵下季季費（預估季費 ${money(F)}，${n} 次；開新一季時可調整）。</p>
@@ -1135,12 +1153,13 @@ function vBallSettle(s){
 function nsDefaults(s){
   let start=today();if(s&&s.dates.length){start=addDays(s.dates[s.dates.length-1],1);while(dt(start).getUTCDay()!==1)start=addDays(start,1)}
   const members=s?s.members.filter(id=>(s.settle[id]||{}).renew!==false):[];
+  const cap=state.settings.cap;(ui.pres||[]).forEach(r=>{if(members.length<cap&&person(r.id)&&!members.includes(r.id))members.push(r.id)});
   return Object.assign(planNew({start,count:12}),{members,name:''});
 }
 function nsForm(s){
   if(!ui.ns)ui.ns=nsDefaults(s);const N=ui.ns;
   const {dates}=planCalc(N);const cap=state.settings.cap;
-  const cand=s?calc(s).ids:[];const pool=[...new Set([...cand,...N.members])];
+  const cand=s?calc(s).ids:[];const pool=[...new Set([...N.members,...(ui.pres||[]).map(r=>r.id).filter(id=>person(id)),...cand])];
   return `<div class="pform" style="padding-top:0">
     <label>名稱<input type="text" id="ns-name" data-ch="ns" data-k="name" value="${esc(N.name)}" placeholder="${esc(seasonName(dates))}"></label>
   </div>
@@ -1218,7 +1237,7 @@ function cycleCell(s,id,d){const x=sess(s,d);const a=x.att[id];
   else if(!a)x.att[id]={paid:fee()};else if((a.paid||0)>=fee())x.att[id]={paid:0};else delete x.att[id];
   save()}
 function act0(a,el){
-  if(a==='tab'){ui.tab=el.dataset.v;ui.open=null;ui.centerDate=true;try{localStorage.setItem('bm_tab',ui.tab)}catch(e){}render();window.scrollTo(0,0);ui.srcOpen=false;ui.sel=new Set();if(ui.tab==='session'||ui.tab==='people')loadSignups();if(ui.tab==='people'||ui.tab==='settle'||ui.tab==='more')loadLineInfo();return}
+  if(a==='tab'){ui.tab=el.dataset.v;ui.open=null;ui.centerDate=true;try{localStorage.setItem('bm_tab',ui.tab)}catch(e){}render();window.scrollTo(0,0);ui.srcOpen=false;ui.sel=new Set();if(ui.tab==='session'||ui.tab==='people'||ui.tab==='settle')loadSignups();if(ui.tab==='people'||ui.tab==='settle'||ui.tab==='more')loadLineInfo();return}
   const s=state&&state.seasons.length?S():null;const id=el.dataset.id;
   switch(a){
     case 'mmode':ui.mo=el.dataset.v;render();window.scrollTo(0,0);if(ui.mo==='signup')loadSignups();break;
@@ -1231,6 +1250,8 @@ function act0(a,el){
     case 'mreqNo':{ui.mreqs=(ui.mreqs||[]).filter(r=>r.id!==id);
       if(CFG&&CFG.url)jsonpCall(CFG.url,{action:'reqdel',token:CFG.pw,codes:el.dataset.code,field:'member'}).catch(()=>{});
       render();toast(`已取消 ${pname(id)} 的會員申請`);break}
+    case 'preOpen':{state.signup={...(state.signup||{}),preOpen:!preOpen()};save(preOpen()?'已開放下季預先會員報名':'已關閉下季預先會員報名');break}
+    case 'preDel':{const k=el.dataset.code;ui.pres=(ui.pres||[]).filter(r=>r.k!==k);if(CFG&&CFG.url)jsonpCall(CFG.url,{action:'reqdel',token:CFG.pw,codes:k,field:'pre'}).catch(()=>{});render();toast(`已移除 ${pname(id)} 的預先報名`);break}
     case 'renewOpen':{state.signup={...(state.signup||{}),renewOpen:!renewOpen()};save(renewOpen()?'已開放成員在報名頁回覆續約':'已關閉續約回覆');break}
     case 'mvUp':case 'mvDown':{const d=ui.date;if(moveSel(s,d,a==='mvUp'?-1:1))save();else toast(a==='mvUp'?'已經在最上面了':'已經在最下面了');break}
     case 'delSel':{const d=ui.date;const n=delSel(s,d);if(n)save(`已刪除 ${n} 人`);break}
@@ -1326,6 +1347,7 @@ function createSeason(old){const N=ui.ns;const dates=planCalc(N).dates;if(!dates
   const ns={id:uid(),name:N.name.trim()||seasonName(dates),closed:false,dates,members:[...N.members],memberFee:{},feePaid:{},carry:{},sessions:{},purchases:[],settle:{},rates:Object.fromEntries(RATE_KEYS.map(k=>[k,state.settings[k]]))};
   ns.members.forEach(id=>ns.memberFee[id]=dates.length*ns.rates.court/ns.rates.cap);
   if(old){const {ids,out}=calc(old);ids.forEach(id=>{const b=Math.round(out[id].balance);if(!out[id].done&&b!==0)ns.carry[id]=b});old.closed=true}
+  {const codes=(ui.pres||[]).map(r=>r.k);if(codes.length&&CFG&&CFG.url&&mode==='cloud')jsonpCall(CFG.url,{action:'reqdel',token:CFG.pw,codes:codes.join(','),field:'pre'}).catch(()=>{});ui.pres=[];state.signup={...(state.signup||{}),preOpen:false,renewOpen:false}}
   state.seasons.push(ns);state.cur=ns.id;ui.ns=null;ui.date=null;ui.tab='people';save('新的一季建立好了');window.scrollTo(0,0)}
 function change0(el){
   const k=el.dataset.ch;const s=state&&state.seasons.length?S():null;const id=el.dataset.id;const num=()=>Math.round(+el.value||0);
@@ -1382,7 +1404,7 @@ function change0(el){
 }
 /* ---------- undo: snapshot before every edit that actually changes data ---------- */
 const undoStack=[];
-const NOUNDO=new Set(['chkSync','fixSync','pfilter','goPeople','lineUnbind','lineRefresh','lineBindGo','lineForget','lineMsg','tab','date','parse','cancelParse','open','smode','qdOpen','qdClose','planSkip','planUnskip','planMode','copy','copyBall','copyMsg','logout','newSeason','goPerson','undo','suRefresh','suLink','mmode','srcMode']);
+const NOUNDO=new Set(['preDel','chkSync','fixSync','pfilter','goPeople','lineUnbind','lineRefresh','lineBindGo','lineForget','lineMsg','tab','date','parse','cancelParse','open','smode','qdOpen','qdClose','planSkip','planUnskip','planMode','copy','copyBall','copyMsg','logout','newSeason','goPerson','undo','suRefresh','suLink','mmode','srcMode']);
 function renderUndo(){const b=$('#undo');if(b)b.hidden=!(loaded&&undoStack.length)}
 function withUndo(fn){
   if(!state||!state.seasons)return fn();

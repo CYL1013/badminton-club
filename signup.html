@@ -96,7 +96,7 @@ function readApi(){
 }
 const API=readApi();
 let code=LS.get('su_code')||'';
-let codeOk='',renewErr='';let view=null,busy=false,err='',loginErr='',stamp=0,mode='login',regErr='',codeErr='',nameErr='',nameOk='',tab='play',joinErr='';
+let codeOk='',renewErr='',preErr='';let view=null,busy=false,err='',loginErr='',stamp=0,mode='login',regErr='',codeErr='',nameErr='',nameOk='',tab='play',joinErr='';
 
 let seq=0;
 function jsonp(params,ms){
@@ -279,7 +279,7 @@ function memberHtml(v){
   else if(ms.requested){const u=new Date(ms.holdUntil);act=`<div class="result">已幫你保留名額到 ${u.getMonth()+1}/${u.getDate()} ${String(u.getHours()).padStart(2,'0')}:${String(u.getMinutes()).padStart(2,'0')}<br>請在這之前把季費 ${money((r.fee||0)*total)} 交給主辦人，主辦人確認後就是正式會員。</div>`}
   else if(full)act=`<button class="btn ghost" disabled>名額已滿（${ms.count} / ${cap}）</button>`;
   else act=`${ms.expired?`<p class="msg">上次保留的名額已經過期，可以重新報名。</p>`:''}<button class="btn" data-a="join-member"${busy?' disabled':''}>${busy?'處理中…':'報名成為季費會員'}</button>`;
-  return renewHtml(v)+`<section class="card"><p class="label">本季季費會員</p>
+  return renewHtml(v)+preHtml(v)+`<section class="card"><p class="label">本季季費會員</p>
     <p class="big">${ms.count} / ${cap} 人</p>
     <p class="sub">${full?'名額已滿，不再收新會員。':`還有 ${cap-ms.count} 個名額，滿 ${cap} 人就不再收。`}</p></section>
   <section class="card"><p class="label">會員規則</p>
@@ -296,6 +296,32 @@ function memberHtml(v){
     </ul>
     ${act}${joinErr?`<p class="msg">${esc(joinErr)}</p>`:''}
   </section>`;
+}
+function preHtml(v){
+  const P=v.pre,m=v.me;if(!P||!P.open)return '';
+  const isM=m.role==='member';
+  if(isM&&m.renew!==false)return '';   // 會員用上面的續約就好
+  let body;
+  if(m.pending)body=`<button class="btn ghost" disabled>主辦人確認你的名字後才能預先報名</button>`;
+  else if(P.pos)body=`<div class="result">你已預先報名，目前排第 ${P.pos} 位${P.pos<=P.seats?'':'（候補）'}</div>
+    <button class="btn ghost" data-a="pre" data-v="0"${busy?' disabled':''} style="margin-top:10px">取消預先報名</button>`;
+  else body=`<button class="btn" data-a="pre" data-v="1"${busy?' disabled':''}>${busy?'處理中…':'預先報名下一季會員'}</button>`;
+  return `<section class="card"><p class="label">下一季季費會員・預先報名</p>
+    <p class="big" style="font-size:20px">預計空出 ${P.undecided?`${Math.max(0,P.seats-P.undecided)}～${P.seats}`:P.seats} 個名額</p>
+    <ul class="rules">
+      <li>下季名額 ${P.cap} 人，本季會員續約優先（已續約 ${P.renewYes} 人${P.undecided?`、還有 ${P.undecided} 人沒決定`:''}）。</li>
+      <li>剩下的名額依預先報名的先後排，目前有 ${P.count} 人預先報名。</li>
+      <li>下季季費預估 ${money(P.fee)}（${P.n} 次），主辦人開新一季時確認名單並通知你繳費。</li>
+    </ul>
+    ${body}${preErr?`<p class="msg">${esc(preErr)}</p>`:''}
+  </section>`;
+}
+async function setPre(on){
+  if(busy)return;busy=true;preErr='';render();
+  const j=await call({action:'mpre',code,on});busy=false;
+  if(j.ok){view=j;stamp=Date.now()}
+  else preErr=({pre_closed:'主辦人已經關閉預先報名了。',is_member:'你是本季會員，請用上面的「續約」回覆。',not_confirmed:'主辦人還沒確認你的名字。'})[j.error]||'連不上伺服器，請再按一次。';
+  render();
 }
 function renewHtml(v){
   const m=v.me,rn=v.renew;if(!rn||!rn.open||m.role!=='member')return '';
@@ -402,7 +428,7 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-a]');if(!b)return;
   const a=b.dataset.a;
   if(a==='join')sign(true,false);else if(a==='joinBk')sign(true,true);else if(a==='cancel')sign(false);else if(a==='logout')logout();
-  else if(a==='tab'){tab=b.dataset.v;codeErr='';codeOk='';nameErr='';nameOk='';joinErr='';render();window.scrollTo(0,0)}else if(a==='join-member')joinSeason();else if(a==='renew')setRenew(b.dataset.v);
+  else if(a==='tab'){tab=b.dataset.v;codeErr='';codeOk='';nameErr='';nameOk='';joinErr='';render();window.scrollTo(0,0)}else if(a==='join-member')joinSeason();else if(a==='renew')setRenew(b.dataset.v);else if(a==='pre')setPre(b.dataset.v);
   else if(a==='toReg'){mode='reg';regErr='';render()}else if(a==='toLogin'){mode='login';loginErr='';render()}
 });
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&code&&view&&Date.now()-stamp>15000)login(code,true)});
